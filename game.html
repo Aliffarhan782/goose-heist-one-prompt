@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GOOSE HEIST — one prompt, one game</title>
+<style>
+  html,body{margin:0;padding:0;background:#0e2417;height:100%;overflow:hidden;font-family:'Trebuchet MS',Verdana,sans-serif;}
+  #wrap{display:flex;align-items:center;justify-content:center;height:100%;}
+  canvas{background:#79c25f;border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.55);max-width:98vw;max-height:96vh;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="960" height="540"></canvas></div>
+<script>
+'use strict';
+// GOOSE HEIST — built from ONE prompt:
+// "Make a game where a goose steals sandwiches in a park and honks at the keeper."
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const W=960,H=540;
+const PROMPT='Make a game where a goose steals sandwiches in a park and honks at the keeper.';
+
+// ---------- audio (WebAudio synth, no files) ----------
+let AC=null,muted=false;
+function audio(){ if(!AC){ try{AC=new (window.AudioContext||window.webkitAudioContext)();}catch(e){} } if(AC&&AC.state==='suspended')AC.resume(); }
+function beep(f,t0,dur,type,vol,slide){
+  if(!AC||muted)return; const t=AC.currentTime+t0,o=AC.createOscillator(),g=AC.createGain();
+  o.type=type||'square'; o.frequency.setValueAtTime(f,t);
+  if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f+slide),t+dur);
+  g.gain.setValueAtTime(vol||0.12,t); g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t+dur+0.02);
+}
+function honk(){ // two-tone goose honk
+  beep(392,0,0.16,'sawtooth',0.16,-160); beep(330,0.13,0.22,'sawtooth',0.16,-120);
+}
+function pickupSnd(n){ beep(660+n*40,0,0.09,'square',0.10,240); }
+function sting(){ beep(196,0,0.28,'sawtooth',0.16,-90); beep(147,0.05,0.32,'sawtooth',0.14,-60); }
+function waveSnd(){ beep(523,0,0.1,'square',0.10); beep(784,0.1,0.14,'square',0.10); }
+
+// ---------- game state ----------
+const S={mode:'title',score:0,lives:3,wave:1,time:60,t:0,shake:0,flash:0};
+const goose={x:200,y:300,vx:0,vy:0,face:1,invuln:0,honkCd:0,step:0};
+const keeper={x:820,y:140,vx:0,vy:0,scared:0,stun:0};
+let sandwiches=[],sparks=[],floaters=[];
+const keys={};
+addEventListener('keydown',e=>{ keys[e.key.toLowerCase()]=true; audio();
+  if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase()))e.preventDefault();
+  if(S.mode!=='play'&&(e.key==='Enter'||e.key===' '))startGame();
+  if(e.key.toLowerCase()==='m'){muted=!muted;}
+});
+addEventListener('keyup',e=>{ keys[e.key.toLowerCase()]=false; });
+
+function rand(a,b){return a+Math.random()*(b-a);}
+function spawnSandwich(){
+  sandwiches.push({x:rand(60,W-60),y:rand(90,H-50),bob:rand(0,6.28),blanket:Math.random()<0.6});
+}
+function burst(x,y,color,n){
+  for(let i=0;i<(n||10);i++){const a=rand(0,6.28),s=rand(40,190);
+    sparks.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-40,life:rand(0.3,0.7),t:0,color});}
+}
+function floater(x,y,text,color){ floaters.push({x,y,text,color:color||'#fff',t:0}); }
+
+function startGame(){
+  S.mode='play'; S.score=0; S.lives=3; S.wave=1; S.time=60; S.t=0; S.shake=0;
+  goose.x=200; goose.y=300; goose.invuln=0; goose.honkCd=0;
+  keeper.x=820; keeper.y=140; keeper.scared=0; keeper.stun=0;
+  sandwiches=[]; sparks=[]; floaters=[];
+  for(let i=0;i<5;i++)spawnSandwich();
+}
+function gameOver(){ S.mode='over'; sting(); burst(goose.x,goose.y,'#ffffff',26); }
+
+// ---------- update ----------
+function update(dt){
+  if(S.mode!=='play')return;
+  S.t+=dt; S.time-=dt;
+  const newWave=1+Math.min(3,Math.floor((60-S.time)/15));
+  if(newWave!==S.wave){ S.wave=newWave; waveSnd(); floater(W/2,120,'WAVE '+S.wave+' — KEEPER SPEEDS UP!','#ffd94d'); }
+  if(S.time<=0){ S.time=0; gameOver(); return; }
+
+  // goose movement
+  const sp=265;
+  let mx=0,my=0;
+  if(keys['arrowleft']||keys['a'])mx-=1;
+  if(keys['arrowright']||keys['d'])mx+=1;
+  if(keys['arrowup']||keys['w'])my-=1;
+  if(keys['arrowdown']||keys['s'])my+=1;
+  const ml=Math.hypot(mx,my)||1;
+  goose.vx=mx/ml*sp; goose.vy=my/ml*sp;
+  goose.x=Math.max(26,Math.min(W-26,goose.x+goose.vx*dt));
+  goose.y=Math.max(70,Math.min(H-24,goose.y+goose.vy*dt));
+  if(mx)goose.face=mx;
+  if(mx||my)goose.step+=dt*11;
+  if(goose.invuln>0)goose.invuln-=dt;
+  if(goose.honkCd>0)goose.honkCd-=dt;
+
+  // honk
+  if(keys[' ']&&goose.honkCd<=0){
+    goose.honkCd=0.55; honk();
+    burst(goose.x+goose.face*26,goose.y-16,'#ffe9a8',7);
+    const d=Math.hypot(keeper.x-goose.x,keeper.y-goose.y);
+    if(d<190){ keeper.scared=1.6; floater(keeper.x,keeper.y-44,'!!','#ffd94d'); }
+  }
+
+  // keeper AI: chase, flee when scared
+  const ksp=118+S.wave*22;
+  let tx=goose.x,ty=goose.y;
+  if(keeper.scared>0){ keeper.scared-=dt; tx=goose.x+(keeper.x-goose.x)*3; ty=goose.y+(keeper.y-goose.y)*3; }
+  const dx=tx-keeper.x,dy=ty-keeper.y,dl=Math.hypot(dx,dy)||1;
+  keeper.x+=dx/dl*ksp*dt; keeper.y+=dy/dl*ksp*dt;
+  keeper.x=Math.max(24,Math.min(W-24,keeper.x)); keeper.y=Math.max(66,Math.min(H-22,keeper.y));
+
+  // catch
+  if(goose.invuln<=0&&Math.hypot(keeper.x-goose.x,keeper.y-goose.y)<34){
+    S.lives--; S.shake=0.35; S.flash=0.25; sting();
+    burst(goose.x,goose.y,'#ff6b5e',18);
+    floater(goose.x,goose.y-40,'CAUGHT!','#ff8a7a');
+    goose.invuln=2.2; goose.x=120; goose.y=H-90; keeper.scared=1.2;
+    if(S.lives<=0){ gameOver(); return; }
+  }
+
+  // sandwiches
+  for(let i=sandwiches.length-1;i>=0;i--){
+    const s=sandwiches[i]; s.bob+=dt*3;
+    if(Math.hypot(s.x-goose.x,s.y-goose.y)<34){
+      sandwiches.splice(i,1); S.score+=10; pickupSnd(S.score/10%6);
+      burst(s.x,s.y,'#ffd94d',10); floater(s.x,s.y-24,'+10','#fff');
+      spawnSandwich(); if(Math.random()<0.3)spawnSandwich();
+    }
+  }
+  if(sandwiches.length<4)spawnSandwich();
+
+  for(let i=sparks.length-1;i>=0;i--){const p=sparks[i];p.t+=dt;if(p.t>p.life){sparks.splice(i,1);continue;}p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=300*dt;}
+  for(let i=floaters.length-1;i>=0;i--){const f=floaters[i];f.t+=dt;f.y-=34*dt;if(f.t>1.1)floaters.splice(i,1);}
+  if(S.shake>0)S.shake-=dt;
+  if(S.flash>0)S.flash-=dt;
+}
+
+// ---------- drawing ----------
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect(x,y,w,h,r); }
+function drawPark(){
+  const g=ctx.createLinearGradient(0,0,0,H); g.addColorStop(0,'#86cc63'); g.addColorStop(1,'#5da244');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='rgba(255,255,255,0.05)';
+  for(let i=0;i<8;i++)ctx.fillRect(0,60+i*62,W,26);
+  // pond
+  ctx.fillStyle='#5db7d6'; ctx.beginPath(); ctx.ellipse(852,452,86,44,0,0,6.29); ctx.fill();
+  ctx.fillStyle='#8fd0e8'; ctx.beginPath(); ctx.ellipse(838,442,40,16,0,0,6.29); ctx.fill();
+  // path
+  ctx.strokeStyle='#d9c08a'; ctx.lineWidth=30; ctx.beginPath();
+  ctx.moveTo(-10,520); ctx.bezierCurveTo(300,430,620,560,970,440); ctx.stroke();
+  // trees
+  const trees=[[70,96],[300,84],[560,92],[905,96],[150,180],[700,170]];
+  for(const [x,y] of trees){
+    ctx.fillStyle='#7a5230'; ctx.fillRect(x-5,y,10,22);
+    ctx.fillStyle='#3e7d32'; ctx.beginPath(); ctx.arc(x,y-8,24,0,6.29); ctx.fill();
+    ctx.fillStyle='#4c9440'; ctx.beginPath(); ctx.arc(x-13,y+2,15,0,6.29); ctx.arc(x+13,y+2,15,0,6.29); ctx.fill();
+  }
+  ctx.fillStyle='#2c5e27'; ctx.font='bold 15px Trebuchet MS'; ctx.textAlign='left';
+  ctx.fillText('🌳 SUNNYMEAD PARK',14,H-12);
+}
+function drawSandwich(s){
+  if(s.blanket){ ctx.fillStyle='#d6455a'; rr(s.x-24,s.y-14,48,30,5); ctx.fill();
+    ctx.fillStyle='#f2f2f2'; rr(s.x-24,s.y-14,48,8,4); ctx.fill(); }
+  const bobY=Math.sin(s.bob)*3;
+  ctx.save(); ctx.translate(s.x,s.y+bobY); ctx.scale(1.45,1.45);
+  ctx.fillStyle='rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.arc(0,0,17,0,6.29); ctx.fill();
+  ctx.fillStyle='#f4c542'; ctx.beginPath(); ctx.moveTo(-13,4); ctx.lineTo(13,4); ctx.lineTo(0,-11); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#f7d774'; ctx.beginPath(); ctx.moveTo(-13,8); ctx.lineTo(13,8); ctx.lineTo(0,-6); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#58b368'; ctx.fillRect(-12,2,24,3);
+  ctx.restore();
+}
+function drawGoose(){
+  const blink=goose.invuln>0&&(Math.floor(S.t*14)%2===0);
+  ctx.save(); ctx.translate(goose.x,goose.y); ctx.scale(goose.face,1);
+  if(blink)ctx.globalAlpha=0.35;
+  const wob=Math.sin(goose.step)*3;
+  // feet
+  ctx.fillStyle='#f59e0b'; ctx.fillRect(-12,12,10,5); ctx.fillRect(3,12,10,5);
+  // body
+  ctx.fillStyle='#ffffff'; ctx.beginPath(); ctx.ellipse(0,2+wob*0.2,25,16,0,0,6.29); ctx.fill();
+  ctx.strokeStyle='#d8d8d8'; ctx.lineWidth=2; ctx.stroke();
+  // wing
+  ctx.fillStyle='#eef1f4'; ctx.beginPath(); ctx.ellipse(-3,3,14,8,-0.3,0,6.29); ctx.fill();
+  // neck + head
+  ctx.strokeStyle='#ffffff'; ctx.lineWidth=10; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(16,-4); ctx.quadraticCurveTo(26,-16+wob*0.3,24,-24+wob*0.3); ctx.stroke();
+  ctx.fillStyle='#ffffff'; ctx.beginPath(); ctx.arc(25,-26+wob*0.3,9.5,0,6.29); ctx.fill();
+  // beak
+  ctx.fillStyle='#f59e0b'; ctx.beginPath(); ctx.moveTo(32,-28+wob*0.3); ctx.lineTo(45,-24+wob*0.3); ctx.lineTo(32,-21+wob*0.3); ctx.closePath(); ctx.fill();
+  // eye
+  ctx.fillStyle='#16211a'; ctx.beginPath(); ctx.arc(27,-28+wob*0.3,2.1,0,6.29); ctx.fill();
+  ctx.restore();
+  if(goose.honkCd>0.35){ ctx.fillStyle='#16211a'; ctx.font='bold 17px Trebuchet MS'; ctx.textAlign='center';
+    ctx.fillText('HONK!',goose.x+goose.face*44,goose.y-44); }
+}
+function drawKeeper(){
+  ctx.save(); ctx.translate(keeper.x,keeper.y);
+  const run=Math.sin(S.t*13)*3;
+  ctx.fillStyle='#31456e'; ctx.fillRect(-9,4,7,15+run*0.4); ctx.fillRect(3,4,7,15-run*0.4); // legs
+  ctx.fillStyle='#c9403d'; rr(-13,-16,26,23,6); ctx.fill(); // jacket
+  ctx.fillStyle='#f2c297'; ctx.beginPath(); ctx.arc(0,-25,10,0,6.29); ctx.fill(); // head
+  ctx.fillStyle='#274b26'; ctx.fillRect(-11,-36,22,6); ctx.fillRect(-6,-41,12,6); // cap
+  ctx.strokeStyle='#8a5a2b'; ctx.lineWidth=4; ctx.lineCap='round'; // net
+  ctx.beginPath(); ctx.moveTo(11,-8); ctx.lineTo(26,-22); ctx.stroke();
+  ctx.strokeStyle='#e8e8e8'; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(31,-27,8,0,6.29); ctx.stroke();
+  ctx.restore();
+  if(keeper.scared>0){ ctx.fillStyle='#16211a'; ctx.font='bold 16px Trebuchet MS'; ctx.textAlign='center';
+    ctx.fillText('😱',keeper.x,keeper.y-52); }
+}
+function drawHUD(){
+  ctx.fillStyle='rgba(10,30,18,0.72)'; rr(10,8,300,44,9); ctx.fill();
+  ctx.fillStyle='#ffd94d'; ctx.font='bold 25px Trebuchet MS'; ctx.textAlign='left';
+  ctx.fillText('SCORE '+S.score,22,40);
+  ctx.fillStyle='rgba(10,30,18,0.72)'; rr(W-168,8,158,44,9); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.font='bold 21px Trebuchet MS'; ctx.textAlign='right';
+  ctx.fillText('⏱ '+Math.ceil(S.time)+'s',W-20,39);
+  ctx.font='19px Trebuchet MS'; ctx.textAlign='left';
+  ctx.fillText('WAVE '+S.wave,W-158,39);
+  ctx.font='21px Trebuchet MS';
+  for(let i=0;i<3;i++)ctx.fillText(i<S.lives?'❤️':'🖤',14+i*30,84);
+  if(muted){ ctx.fillStyle='#fff'; ctx.font='14px Trebuchet MS'; ctx.fillText('MUTED (M)',W-84,H-12); }
+}
+function centerPanel(w,h){
+  ctx.fillStyle='rgba(8,26,15,0.82)'; rr(W/2-w/2,H/2-h/2,w,h,16); ctx.fill();
+  ctx.strokeStyle='#ffd94d'; ctx.lineWidth=3; rr(W/2-w/2,H/2-h/2,w,h,16); ctx.stroke();
+}
+function draw(){
+  ctx.save();
+  if(S.shake>0)ctx.translate(rand(-1,1)*S.shake*16,rand(-1,1)*S.shake*16);
+  drawPark();
+  for(const s of sandwiches)drawSandwich(s);
+  drawKeeper(); drawGoose();
+  for(const p of sparks){ ctx.globalAlpha=1-p.t/p.life; ctx.fillStyle=p.color;
+    ctx.fillRect(p.x-3,p.y-3,6,6); }
+  ctx.globalAlpha=1;
+  for(const f of floaters){ ctx.globalAlpha=Math.max(0,1-f.t/1.1);
+    ctx.fillStyle=f.color; ctx.font='bold 19px Trebuchet MS'; ctx.textAlign='center';
+    ctx.fillText(f.text,f.x,f.y); }
+  ctx.globalAlpha=1;
+  if(S.mode==='play')drawHUD();
+  if(S.flash>0){ ctx.fillStyle='rgba(255,60,40,'+(S.flash*0.55)+')'; ctx.fillRect(0,0,W,H); }
+
+  if(S.mode==='title'){
+    centerPanel(700,330);
+    ctx.fillStyle='#ffd94d'; ctx.font='bold 54px Trebuchet MS'; ctx.textAlign='center';
+    ctx.fillText('🪿 GOOSE HEIST',W/2,H/2-108);
+    ctx.fillStyle='#fff'; ctx.font='17px Trebuchet MS';
+    ctx.fillText('ONE PROMPT. ONE GAME.',W/2,H/2-72);
+    ctx.font='italic 16px Trebuchet MS'; ctx.fillStyle='#bfe3b0';
+    ctx.fillText('"'+PROMPT+'"',W/2,H/2-40);
+    ctx.font='18px Trebuchet MS'; ctx.fillStyle='#fff';
+    ctx.fillText('Steal sandwiches 🥪  ·  Dodge the keeper  ·  SPACE = HONK',W/2,H/2+6);
+    ctx.fillText('Move: WASD / arrow keys  ·  60 seconds  ·  3 lives',W/2,H/2+36);
+    ctx.fillStyle='#ffd94d'; ctx.font='bold 23px Trebuchet MS';
+    ctx.fillText('PRESS ENTER TO PLAY',W/2,H/2+92);
+  }
+  if(S.mode==='over'){
+    drawHUD();
+    centerPanel(520,250);
+    ctx.fillStyle='#ff8a7a'; ctx.font='bold 46px Trebuchet MS'; ctx.textAlign='center';
+    ctx.fillText('GAME OVER',W/2,H/2-58);
+    ctx.fillStyle='#fff'; ctx.font='22px Trebuchet MS';
+    ctx.fillText('The goose stole',W/2,H/2-8);
+    ctx.fillStyle='#ffd94d'; ctx.font='bold 44px Trebuchet MS';
+    ctx.fillText(S.score+' POINTS',W/2,H/2+42);
+    ctx.fillStyle='#fff'; ctx.font='18px Trebuchet MS';
+    ctx.fillText('of sandwiches. The park is safe again. For now.',W/2,H/2+76);
+    ctx.fillStyle='#ffd94d'; ctx.font='bold 19px Trebuchet MS';
+    ctx.fillText('PRESS ENTER TO PLAY AGAIN',W/2,H/2+108);
+  }
+  ctx.restore();
+}
+
+// ---------- main loop ----------
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000); last=now;
+  update(dt); draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
